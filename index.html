@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <title>カメラ選択</title>
+  <style>
+    html, body {
+      margin: 0;
+      padding: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: #111;
+      color: #eee;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .container {
+      background: #222;
+      padding: 24px;
+      border-radius: 12px;
+      box-shadow: 0 0 16px rgba(0, 0, 0, 0.5);
+      max-width: 480px;
+      width: 90%;
+    }
+    h1 {
+      font-size: 20px;
+      margin-top: 0;
+      margin-bottom: 12px;
+    }
+    p {
+      font-size: 14px;
+      line-height: 1.6;
+      margin-top: 0;
+      margin-bottom: 12px;
+    }
+    select {
+      width: 100%;
+      padding: 8px;
+      margin: 8px 0 16px 0;
+      border-radius: 6px;
+      border: 1px solid #555;
+      background: #000;
+      color: #eee;
+      font-size: 14px;
+    }
+    button {
+      width: 100%;
+      padding: 10px;
+      border-radius: 6px;
+      border: none;
+      font-size: 16px;
+      cursor: pointer;
+      background: #0a84ff;
+      color: #fff;
+    }
+    button:disabled {
+      background: #555;
+      cursor: default;
+    }
+    .note {
+      font-size: 12px;
+      color: #aaa;
+      margin-top: 8px;
+    }
+    .error {
+      color: #ff8080;
+      font-size: 13px;
+      margin-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>使用するカメラを選択</h1>
+    <p>
+      内蔵カメラ（前面・背面）や USB カメラなど、利用可能なカメラを一覧表示します。
+      選択して「このカメラで開始」を押すと、指先表示ページ（view.html）が開きます。
+    </p>
+
+    <select id="cameraSelect">
+      <option value="">カメラを検索中...</option>
+    </select>
+
+    <button id="startButton" disabled>このカメラで開始</button>
+
+    <p class="note">
+      カメラ名の先頭に「前面カメラ」「背面カメラ」「USBカメラ」などのラベルを推定して付けています。
+      実際の接続環境によっては表示が異なる場合があります。
+    </p>
+    <p class="note">
+      ブラウザの仕様上、カメラ一覧を取得するために一度カメラアクセス許可のダイアログが表示されることがあります。
+    </p>
+    <p id="errorMessage" class="error"></p>
+  </div>
+
+  <script>
+    const cameraSelect = document.getElementById("cameraSelect");
+    const startButton = document.getElementById("startButton");
+    const errorMessage = document.getElementById("errorMessage");
+
+    function guessCameraType(label) {
+      const l = (label || "").toLowerCase();
+
+      // 背面・外向き
+      if (
+        l.includes("back") ||
+        l.includes("rear") ||
+        l.includes("environment") ||
+        label.includes("背面") ||
+        label.includes("外側")
+      ) {
+        return "背面カメラ";
+      }
+
+      // 前面・内向き
+      if (
+        l.includes("front") ||
+        l.includes("user") ||
+        label.includes("前面") ||
+        label.includes("内側")
+      ) {
+        return "前面カメラ";
+      }
+
+      // USB っぽいもの
+      if (
+        l.includes("usb") ||
+        l.includes("webcam") ||
+        label.includes("USB")
+      ) {
+        return "USBカメラ";
+      }
+
+      return "カメラ";
+    }
+
+    async function initCameraList() {
+      try {
+        // ラベル取得のために一度だけカメラアクセスを要求することがある
+        try {
+          await navigator.mediaDevices.getUserMedia({ video: true });
+        } catch (e) {
+          // 許可されなくても enumerateDevices 自体は動くことがあるので、そのまま続行
+          console.warn("事前の getUserMedia に失敗:", e);
+        }
+
+        const devices = await navigator.mediaDevices.enumerateDevices();
+        const videoInputs = devices.filter(d => d.kind === "videoinput");
+
+        cameraSelect.innerHTML = "";
+
+        if (videoInputs.length === 0) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "利用可能なカメラが見つかりませんでした";
+          cameraSelect.appendChild(opt);
+          cameraSelect.disabled = true;
+          startButton.disabled = true;
+          return;
+        }
+
+        videoInputs.forEach((device, index) => {
+          const opt = document.createElement("option");
+          opt.value = device.deviceId;
+
+          const label = device.label || `カメラ ${index + 1}`;
+          const typeLabel = guessCameraType(label);
+
+          opt.textContent = `${typeLabel}: ${label}`;
+          cameraSelect.appendChild(opt);
+        });
+
+        startButton.disabled = false;
+      } catch (err) {
+        console.error("カメラ一覧取得に失敗:", err);
+        errorMessage.textContent = "カメラ一覧の取得に失敗しました。権限や接続を確認してください。";
+        startButton.disabled = true;
+      }
+    }
+
+    startButton.addEventListener("click", () => {
+      const deviceId = cameraSelect.value;
+      if (!deviceId) {
+        alert("使用するカメラを選択してください。");
+        return;
+      }
+      const url = `view.html?deviceId=${encodeURIComponent(deviceId)}`;
+      window.location.href = url;
+    });
+
+    // ページ読み込み時にカメラ一覧を初期化
+    if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+      initCameraList();
+    } else {
+      cameraSelect.innerHTML = "";
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "このブラウザはカメラ選択に対応していません";
+      cameraSelect.appendChild(opt);
+      cameraSelect.disabled = true;
+      startButton.disabled = true;
+      errorMessage.textContent = "navigator.mediaDevices API が利用できません。別のブラウザを試してください。";
+    }
+  </script>
+</body>
+</html>

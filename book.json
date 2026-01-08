@@ -1,0 +1,33 @@
+{
+  "title": "義理の妹（デモ用）",
+  "pageWidth": 1.0,
+  "pageHeight": 1.414,
+  "coverFront": "textures/cover_front.png",
+  "coverBack": "textures/cover_back.png",
+  "pages": [
+    "textures/page_01.png",
+    "textures/page_02.png",
+    "textures/page_03.png",
+    "textures/page_04.png",
+    "textures/page_05.png",
+    "textures/page_06.png",
+    "textures/page_07.png",
+    "textures/page_08.png",
+    "textures/page_09.png",
+    "textures/page_10.png",
+    "textures/page_11.png",
+    "textures/page_12.png",
+    "textures/page_13.png",
+    "textures/page_14.png",
+    "textures/page_15.png",
+    "textures/page_16.png",
+    "textures/page_17.png",
+    "textures/page_18.png",
+    "textures/page_19.png",
+    "textures/page_20.png",
+    "textures/page_21.png",
+    "textures/page_22.png",
+    "textures/page_23.png",
+    "textures/page_24.png"
+  ]
+}

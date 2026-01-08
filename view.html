@@ -1,0 +1,414 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Hand Book Viewer</title>
+
+  <link rel="icon" href="data:,">
+
+  <!-- three.js を importmap で解決 -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+    }
+  }
+  </script>
+
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      overflow: hidden;
+      background: #000;
+      font-family: system-ui, -apple-system, "Hiragino Sans", sans-serif;
+    }
+    canvas {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #overlay {
+      pointer-events: none;
+    }
+    #video {
+      position: fixed;
+      right: 8px;
+      bottom: 8px;
+      width: 160px;
+      height: 120px;
+      opacity: 0;          /* 映像は見せない */
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <!-- three.js 描画用 -->
+  <canvas id="threeCanvas"></canvas>
+  <!-- 指先描画用 -->
+  <canvas id="overlay"></canvas>
+  <!-- カメラ入力 -->
+  <video id="video" autoplay playsinline muted></video>
+
+  <!-- MediaPipe Hands（グローバル Hands として読み込み） -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+
+  <!-- three.js + ロジック本体 -->
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    // ==============================
+    // DOM 取得
+    // ==============================
+    const threeCanvas   = document.getElementById("threeCanvas");
+    const overlayCanvas = document.getElementById("overlay");
+    const overlayCtx    = overlayCanvas.getContext("2d");
+    const videoElement  = document.getElementById("video");
+
+    // ==============================
+    // 本データ（book.json を読み込む）
+    // ==============================
+    let PAGE_TEXTURES = [];
+    let pageWidth  = 1.2;
+    let pageHeight = 1.7;
+    let maxSpread  = 0;          // 見開きの最大インデックス
+    let spreadIndex = 0;         // 現在の見開き（0〜maxSpread）
+
+    async function loadBookConfig() {
+      try {
+        const res = await fetch("./book.json");
+        if (!res.ok) throw new Error("book.json load failed");
+        const cfg = await res.json();
+
+        if (Array.isArray(cfg.pages) && cfg.pages.length >= 2) {
+          PAGE_TEXTURES = cfg.pages;
+        } else {
+          throw new Error("pages array invalid");
+        }
+
+        if (typeof cfg.pageWidth === "number" && typeof cfg.pageHeight === "number") {
+          pageWidth  = cfg.pageWidth;
+          pageHeight = cfg.pageHeight;
+        }
+
+        maxSpread = Math.floor(PAGE_TEXTURES.length / 2) - 1;
+        spreadIndex = 0;
+      } catch (e) {
+        console.error("book.json 読み込みエラー、デフォルトにフォールバック:", e);
+        PAGE_TEXTURES = [
+          "textures/page_01.png","textures/page_02.png",
+          "textures/page_03.png","textures/page_04.png",
+          "textures/page_05.png","textures/page_06.png",
+          "textures/page_07.png","textures/page_08.png",
+          "textures/page_09.png","textures/page_10.png",
+          "textures/page_11.png","textures/page_12.png",
+          "textures/page_13.png","textures/page_14.png",
+          "textures/page_15.png","textures/page_16.png",
+          "textures/page_17.png","textures/page_18.png",
+          "textures/page_19.png","textures/page_20.png",
+          "textures/page_21.png","textures/page_22.png",
+          "textures/page_23.png","textures/page_24.png"
+        ];
+        pageWidth  = 1.2;
+        pageHeight = 1.7;
+        maxSpread  = Math.floor(PAGE_TEXTURES.length / 2) - 1;
+        spreadIndex = 0;
+      }
+    }
+
+    // ==============================
+    // three.js 周り
+    // ==============================
+    let scene, camera, renderer, controls;
+    let leftPageMesh, rightPageMesh;
+    const texLoader = new THREE.TextureLoader();
+
+    function initThree() {
+      scene = new THREE.Scene();
+      scene.background = new THREE.Color(0x000000);
+
+      // ■ カメラを本の正面に配置
+      camera = new THREE.PerspectiveCamera(
+        60,
+        window.innerWidth / window.innerHeight,
+        0.1,
+        100
+      );
+      // 本の中心を y=1.2, z=0 にして、その少し前方にカメラ
+      camera.position.set(0, 1.2, 4);
+      camera.lookAt(0, 1.2, 0);
+
+      renderer = new THREE.WebGLRenderer({
+        canvas: threeCanvas,
+        antialias: true
+      });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight, false);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.2;
+
+      controls = new OrbitControls(camera, renderer.domElement);
+      controls.target.set(0, 1.2, 0);
+      controls.update();
+
+      // ライティング
+      const hemi = new THREE.HemisphereLight(0xffffff, 0x222222, 0.9);
+      scene.add(hemi);
+      const dir = new THREE.DirectionalLight(0xffffff, 0.8);
+      dir.position.set(2, 4, 2);
+      scene.add(dir);
+
+      // ■ 横長の板（本の土台）を縦向き・正面に
+      const boardGeo = new THREE.BoxGeometry(3.2, 2.2, 0.06);
+      const boardMat = new THREE.MeshStandardMaterial({ color: 0x222222 });
+      const board    = new THREE.Mesh(boardGeo, boardMat);
+      board.position.set(0, 1.2, 0);   // カメラの正面
+      scene.add(board);
+
+      // ページ用 Plane（カメラに正対する縦向き）
+      const pageGeo = new THREE.PlaneGeometry(pageWidth, pageHeight);
+
+      // 左ページ（奇数ページ：1,3,5,...）
+      const leftMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+      leftMat.side = THREE.DoubleSide;
+      leftPageMesh = new THREE.Mesh(pageGeo, leftMat);
+      leftPageMesh.position.set(-pageWidth * 0.52, 1.2, 0.031); // 板の少し手前
+      // rotation はデフォルト（カメラに正対）
+      scene.add(leftPageMesh);
+
+      // 右ページ（偶数ページ：2,4,6,...）
+      const rightMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+      rightMat.side = THREE.DoubleSide;
+      rightPageMesh = new THREE.Mesh(pageGeo, rightMat);
+      rightPageMesh.position.set(+pageWidth * 0.52, 1.2, 0.031);
+      scene.add(rightPageMesh);
+
+      // 最初の見開き
+      updatePages();
+    }
+
+    function resizeAll() {
+      const w = window.innerWidth;
+      const h = window.innerHeight;
+
+      threeCanvas.width  = w;
+      threeCanvas.height = h;
+      overlayCanvas.width  = w;
+      overlayCanvas.height = h;
+
+      if (renderer && camera) {
+        renderer.setSize(w, h, false);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+      }
+    }
+    window.addEventListener("resize", resizeAll);
+
+    // 見開きのテクスチャ更新
+    function updatePages() {
+      const leftPageIndex  = spreadIndex * 2;
+      const rightPageIndex = leftPageIndex + 1;
+
+      if (PAGE_TEXTURES[leftPageIndex]) {
+        texLoader.load(PAGE_TEXTURES[leftPageIndex], (tex) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          leftPageMesh.material.map = tex;
+          leftPageMesh.material.needsUpdate = true;
+        });
+      }
+
+      if (PAGE_TEXTURES[rightPageIndex]) {
+        texLoader.load(PAGE_TEXTURES[rightPageIndex], (tex) => {
+          tex.colorSpace = THREE.SRGBColorSpace;
+          rightPageMesh.material.map = tex;
+          rightPageMesh.material.needsUpdate = true;
+        });
+      }
+    }
+
+    function animate() {
+      requestAnimationFrame(animate);
+      renderer.render(scene, camera);
+    }
+
+    // ==============================
+    // MediaPipe Hands（指表示＋スワイプ検出）
+    // ==============================
+
+    // 指先ランドマーク（親指〜小指）
+    const TIP_INDEXES = [4, 8, 12, 16, 20];
+
+    // スワイプ検出用
+    let lastRightX = null;
+    let lastRightT = 0;
+    let lastLeftX  = null;
+    let lastLeftT  = 0;
+    let lastSwipeTime = 0;
+
+    const SWIPE_COOLDOWN_MS = 500;   // 連続スワイプ防止
+    const MAX_SWIPE_DT_MS   = 475;   // ★ 速度条件を 80% に緩和（300 → 375ms）
+    const MIN_SWIPE_DX      = 0.1; // ★ 必要距離を半分（0.25 → 0.125）
+
+    function handleSwipe(now, which, prevX, prevT, currentX) {
+      const dt = now - prevT;
+      if (dt > MAX_SWIPE_DT_MS) return false;
+
+      const dx = currentX - prevX; // 右方向:+, 左方向:-
+
+      // 右手：左向きスワイプで「次の見開きへ」進む
+      if (which === "right" && dx <= -MIN_SWIPE_DX) {
+        if (now - lastSwipeTime > SWIPE_COOLDOWN_MS && spreadIndex < maxSpread) {
+          spreadIndex++;
+          updatePages();
+          lastSwipeTime = now;
+          return true;
+        }
+      }
+
+      // 左手：右向きスワイプで「前の見開きへ」戻る
+      if (which === "left" && dx >= MIN_SWIPE_DX) {
+        if (now - lastSwipeTime > SWIPE_COOLDOWN_MS && spreadIndex > 0) {
+          spreadIndex--;
+          updatePages();
+          lastSwipeTime = now;
+          return true;
+        }
+      }
+
+      return false;
+    }
+
+    function onResults(results) {
+      const w = overlayCanvas.width;
+      const h = overlayCanvas.height;
+      const now = performance.now();
+
+      overlayCtx.clearRect(0, 0, w, h);
+
+      let seenRight = false;
+      let seenLeft  = false;
+
+      if (results.multiHandLandmarks && results.multiHandedness) {
+        for (let i = 0; i < results.multiHandLandmarks.length; i++) {
+          const landmarks  = results.multiHandLandmarks[i];
+          const handedness = results.multiHandedness[i].label; // "Left" or "Right"
+
+          // 右手→赤、左手→白
+          const color = handedness === "Right" ? "#ff0000" : "#ffffff";
+          overlayCtx.fillStyle = color;
+
+          // 指先の丸を描画（左右は鏡像にする）
+          TIP_INDEXES.forEach((idx) => {
+            const lm = landmarks[idx];
+            const x = (1 - lm.x) * w; // 左右反転
+            const y = lm.y * h;
+
+            overlayCtx.beginPath();
+            overlayCtx.arc(x, y, 6, 0, Math.PI * 2);
+            overlayCtx.fill();
+          });
+
+          // 右手：親指（4）で進む
+          if (handedness === "Right" && landmarks[4]) {
+            seenRight = true;
+            const lm = landmarks[4];
+            const screenX = 1 - lm.x; // 0〜1（左右反転後）
+
+            if (lastRightX != null) {
+              handleSwipe(now, "right", lastRightX, lastRightT, screenX);
+            }
+            lastRightX = screenX;
+            lastRightT = now;
+          }
+
+          // 左手：親指（4）で戻る
+          if (handedness === "Left" && landmarks[4]) {
+            seenLeft = true;
+            const lm = landmarks[4];
+            const screenX = 1 - lm.x;
+
+            if (lastLeftX != null) {
+              handleSwipe(now, "left", lastLeftX, lastLeftT, screenX);
+            }
+            lastLeftX = screenX;
+            lastLeftT = now;
+          }
+        }
+      }
+
+      // 手が見えなくなったときは前回座標をリセット
+      if (!seenRight) {
+        lastRightX = null;
+      }
+      if (!seenLeft) {
+        lastLeftX = null;
+      }
+    }
+
+    const hands = new Hands({
+      locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+    });
+
+    hands.setOptions({
+      maxNumHands: 2,
+      modelComplexity: 1,
+      minDetectionConfidence: 0.7,
+      minTrackingConfidence: 0.7
+    });
+
+    hands.onResults(onResults);
+
+    // ==============================
+    // カメラセットアップ（index.html からの deviceId を使う）
+    // ==============================
+    const params = new URLSearchParams(location.search);
+    const selectedDeviceId = params.get("deviceId");
+
+    async function setupCamera() {
+      let constraints;
+      if (selectedDeviceId) {
+        constraints = {
+          video: {
+            deviceId: { exact: selectedDeviceId }
+          }
+        };
+      } else {
+        constraints = { video: true };
+      }
+
+      const stream = await navigator.mediaDevices.getUserMedia(constraints);
+      videoElement.srcObject = stream;
+      await videoElement.play();
+
+      async function frameLoop() {
+        await hands.send({ image: videoElement });
+        requestAnimationFrame(frameLoop);
+      }
+      frameLoop();
+    }
+
+    // ==============================
+    // 初期化
+    // ==============================
+    (async () => {
+      await loadBookConfig();   // book.json 読み込み
+      initThree();
+      resizeAll();
+      animate();
+
+      try {
+        await setupCamera();
+      } catch (e) {
+        console.error("カメラ初期化エラー:", e);
+        alert("カメラの初期化に失敗しました。権限や接続を確認してください。");
+      }
+    })();
+  </script>
+</body>
+</html>
